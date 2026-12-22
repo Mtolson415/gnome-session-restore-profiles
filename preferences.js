@@ -78,7 +78,7 @@ export function fill(window,settings){
         };
         if(!db.parents.length)groups.push(group(layouts,'Save your first layout','Arrange the windows, open the grid menu in the top bar and enter a layout name.'));
         for(const p of db.parents){
-            const g=group(layouts,p.name,JSON.parse(p.key).length+' displays · '+p.layouts.length+' layouts');
+            const g=group(layouts,p.name,JSON.parse(p.key).length+' connected · '+p.layouts.length+(p.layouts.length===1?' layout':' layouts'));
             groups.push(g);
             entry(g,'Display setup name',p.name,v=>edit(()=>{if(v)p.name=v.slice(0,48);}));
             entry(g,'Shared apps in this setup',p.shared?.join(', ')??'',v=>edit(()=>p.shared=v.split(/[,\s]+/).filter(Boolean)));
@@ -166,9 +166,12 @@ export function fill(window,settings){
     const policies=group(rules,'Application lists','Use comma-separated desktop IDs, such as org.gnome.Calculator.desktop. Exclusions take priority.');
     for(const [k,title] of [['ignore','Exclude entirely'],['global-apps','Keep across all layouts'],['trusted','Trusted for normal close requests']])
         entry(policies,title,settings.get_string(k),v=>settings.set_string(k,v));
-    const keys=group(advanced,'Optional shortcuts','Enter a GTK accelerator such as <Control><Alt>p. Clear a field to disable it. Local shortcuts inside other apps cannot always be detected.');
+    const keys=group(advanced,'Optional shortcuts','Enter a GTK accelerator such as &lt;Control&gt;&lt;Alt&gt;p. Clear a field to disable it. Local shortcuts inside other apps cannot always be detected.');
     for(const [key,title] of Object.entries(bindings)){
-        entry(keys,title,settings.get_strv(key)[0]??'',value=>{
+        const active=new Adw.SwitchRow({title});
+        settings.bind(key+'-enabled',active,'active',0);
+        keys.add(active);
+        entry(keys,'Key combination',settings.get_strv(key)[0]??'',value=>{
             if(!value){settings.reset(key);return;}
             const [ok,k,m]=Gtk.accelerator_parse(value);
             if(!ok||!m||!Gtk.accelerator_valid(k,m))throw Error('Use a key with a modifier.');

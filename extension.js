@@ -32,6 +32,7 @@ export default class SessionRestore extends Extension {
         Main.panel.addToStatusArea(this.uuid,this._button);
         this._button.menu.connect('open-state-changed',(_,open)=>{
             if(open){this._reload();this._refresh();}
+            else if(this.pending)this._cancel();
         });
         this._modeId=Main.sessionMode.connect('updated',()=>{
             this._button.visible=!Main.sessionMode.isLocked;
@@ -50,7 +51,8 @@ export default class SessionRestore extends Extension {
         });
         const start=()=>{
             this._layout=this._key();
-            this.current=this.parent?.layouts.find(x=>x.id===this.parent.last)?.name;
+            this.current=this.active?.name;
+            this.appliedKey=this._layout;
             this._refresh();
             if(this.opt('startup')&&!Main.sessionMode.isLocked){
                 const state=this.active?.state??this.db.sessions[this._layout];
@@ -74,6 +76,11 @@ export default class SessionRestore extends Extension {
         this._button.destroy();
         this._startupId=this._changeId=this._holdId=null;
         this.review.clear();
+        this._deferred=false;
+        for(const [key,{before,next}] of this.original??[]){
+            if(this.wmPrefs.get_value(key).equal(next))this.wmPrefs.set_value(key,before);
+        }
+        this.original=null;
     }
 
     get db(){return this.store.db;}
@@ -95,7 +102,7 @@ export default class SessionRestore extends Extension {
         const actions=[()=>this._button.menu.toggle(),()=>this._request(this.active),
             ()=>this._undo(),()=>this.settings.set_boolean('auto',!this.opt('auto'))];
         Object.keys(bindings).forEach((k,i)=>{
-            if(!this.settings.get_strv(k).length)return;
+            if(!this.settings.get_boolean(k+'-enabled')||!this.settings.get_strv(k).length)return;
             if(Main.wm.addKeybinding(k,this.settings,Meta.KeyBindingFlags.NONE,Shell.ActionMode.NORMAL,actions[i]))
                 this.keys.push(k);
             else notify('Shortcut unavailable for '+bindings[k]);
@@ -158,7 +165,7 @@ export default class SessionRestore extends Extension {
             group.layouts.push(x);
             group.last=x.id;
             group.primary??=x.id;
-            this.current=name;
+            this.current=name;this.appliedKey=this._layout;
             this._persist();
             menu.close();
             notify('Saved '+setup+' / '+name);
@@ -180,6 +187,15 @@ export default class SessionRestore extends Extension {
             for(const app of new Set(l.state.windows.map(w=>w.app)))
                 modes.addAction('Only '+app.replace(/\.desktop$/,''),()=>this._request(l,'select',false,app));
         }
+        if(p?.layouts.length){
+            const session=this.db.sessions[this._layout];
+            if(session?.windows.length)menu.addAction('Resume last session',()=>{
+                if(this._changeId||this._layout!==this._key())return;
+                this.db.undo={key:this._layout,state:this._snapshot(true),last:p.last};
+                p.last=null;this.current=null;this.appliedKey=this._layout;this._persist();
+                this._apply(session,'full',true);
+            });
+        }
         if(this.review.size){
             const r=sub('Review windows ('+this.review.size+')');
             for(const w of this.review){
@@ -196,8 +212,8 @@ export default class SessionRestore extends Extension {
     _cancel(){
         if(this.timer)GLib.source_remove(this.timer);
         this.timer=null;
-        if(this.pending)this._button.menu.close();
         this.pending=null;
+        this._button.menu.close();
     }
     _changed(force=false){
         this._cancel();
@@ -210,7 +226,7 @@ export default class SessionRestore extends Extension {
             this._reload();
             const old=this._layout;
             this._layout=this._key();
-            if((old!==this._layout||force)&&this.opt('auto')){
+            if(((old!==this._layout&&this.appliedKey!==this._layout)||force)&&this.opt('auto')){
                 const next=destination(this.parent,this.current);
                 if(next)this._request(next,null,true);
                 else notify('New display setup. Save a layout from the grid menu.');
@@ -220,7 +236,7 @@ export default class SessionRestore extends Extension {
     }
     _plan(state){
         const live=this._live();
-        const plan=match(state.windows,live);
+        const plan=match(state.windows.filter(w=>!this.list('ignore').includes(w.app)),live);
         plan.extras=plan.extras.filter(w=>!this.list('global-apps').includes(w.app)&&
             !this.parent?.shared?.includes(w.app)&&!this.review.has(w.win));
         plan.apps=[...new Set(plan.left.map(x=>x.app))].filter(id=>
@@ -235,10 +251,20 @@ export default class SessionRestore extends Extension {
         const {pairs,extras,apps}=this._plan(state);
         const n=automatic?Math.max(0,this.settings.get_int('countdown')):0;
         const title=(agent?'Agent request · ':'')+this.parent.name+' / '+l.name;
+        const close=['full','preview'].includes(mode)&&!agent?extras.filter(x=>this._canClose(x,state)).length:0;
         const detail=[(mode==='launch'?0:pairs.length)+' move',
             (mode==='layout'||!this.opt('launch')?0:apps.length)+' open',
-            (['full','preview'].includes(mode)?extras.length:0)+' extra',state.count+' desks'].join(' · ');
-        this.pending={id:l.id,key:this._layout,mode:mode==='preview'?'full':mode,app,automatic,title,detail,etag:this.store.etag,agent};
+            close+' close',(['full','preview'].includes(mode)?extras.length-close:0)+' review',state.count+' desks'].join(' · ');
+        this.pending={closable:extras.filter(x=>this._canClose(x,state)).map(x=>x.id),id:l.id,key:this._layout,mode:mode==='preview'?'full':mode,app,automatic,title,detail,etag:this.store.etag,agent};
+        // PopupMenu closes after activating an item. Reopen on the next loop turn.
+        if(!automatic){
+            const pending=this.pending;
+            GLib.idle_add(0,()=>{
+                if(this.pending===pending)this._button.menu.open();
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
         this._button.menu.open();
         if(automatic&&mode!=='preview'&&!agent){
             let left=n;
@@ -262,9 +288,9 @@ export default class SessionRestore extends Extension {
         const l=this.parent.layouts.find(x=>x.id===b.id);
         if(!l)return;
         this.db.undo={key:b.key,state:this._snapshot(true),last:this.parent.last};
-        if(['full','layout'].includes(b.mode)){this.parent.last=l.id;this.current=l.name;}
+        if(['full','layout'].includes(b.mode)){this.parent.last=l.id;this.current=l.name;this.appliedKey=this._layout;}
         this._persist();
-        try {this._apply(b.app?{...l.state,windows:l.state.windows.filter(w=>w.app===b.app)}:l.state,b.mode,false,b.agent);}
+        try {this._apply(b.app?{...l.state,windows:l.state.windows.filter(w=>w.app===b.app)}:l.state,b.mode,false,b.agent,b.closable);}
         catch(e){console.error(e);notify('Restore incomplete. Use Undo last switch.');}
     }
     _undo(){
@@ -274,6 +300,7 @@ export default class SessionRestore extends Extension {
         this._cancel();
         if(this.parent)this.parent.last=u.last;
         this.current=this.active?.name;
+        this.appliedKey=this._layout;
         this.db.undo=null;
         this._persist();
         this._apply(u.state,'layout',true);
@@ -314,8 +341,18 @@ export default class SessionRestore extends Extension {
         this.db.sessions[this._layout]=s;
         this._persist();
     }
+    _setWm(key,value){
+        const before=this.wmPrefs.get_value(key);
+        this.original??=new Map();
+        const last=this.original.get(key);
+        const next=new GLib.Variant(before.get_type_string(),value);
+        if(!last||!last.next.equal(before))this.original.set(key,{before,next});
+        else last.next=next;
+        this.wmPrefs.set_value(key,next);
+    }
     _desks(n){
-        if(!this.dynamic)this.wmPrefs.set_int('num-workspaces',Math.min(36,n));
+        this.dynamic=new Gio.Settings({schema_id:'org.gnome.mutter'}).get_boolean('dynamic-workspaces');
+        if(!this.dynamic)this._setWm('num-workspaces',Math.min(36,n));
         for(let i=wm().n_workspaces;i<n;i++)wm().append_new_workspace(false,global.get_current_time());
         for(let i=0;i<n;i++){
             const desk=wm().get_workspace_by_index(i);
@@ -333,12 +370,18 @@ export default class SessionRestore extends Extension {
             win.change_workspace_by_index(n,false);
         }else if(win.can_minimize())win.minimize();
     }
-    _apply(state,mode,startup=false,agent=false){
+    _canClose(x,state){
+        return this.opt('close')&&this.list('trusted').includes(x.app)&&x.win.can_close()&&
+            !state.windows.some(w=>w.app===x.app);
+    }
+    _apply(state,mode,startup=false,agent=false,closable=[]){
+        state={...state,windows:state.windows.filter(w=>!this.list('ignore').includes(w.app))};
         this._stopPlacing();
         const plan=this._plan(state);
         const full=mode==='full'&&!startup;
         const extras=full?plan.extras:[];
-        const holding=this.opt('review')&&(extras.length||this.review.size);
+        const returning=new Set(plan.pairs.map(([,x])=>x.win));
+        const holding=this.opt('review')&&(extras.length||[...this.review].some(w=>!returning.has(w)));
         const n=state.count;
         if(!['launch','select'].includes(mode)){
             if(this._holdId)GLib.source_remove(this._holdId);
@@ -351,8 +394,8 @@ export default class SessionRestore extends Extension {
                 }
                 return GLib.SOURCE_CONTINUE;
             });
-            if(this.opt('names')&&!state.legacy)this.wmPrefs.set_strv('workspace-names',state.names);
-            for(const win of this.review)this._hold(win,n);
+            if(this.opt('names')&&!state.legacy)this._setWm('workspace-names',state.names);
+            for(const win of this.review)if(!returning.has(win))this._hold(win,n);
         }
         for(const [saved,live] of plan.pairs){
             if(mode==='launch')continue;
@@ -364,8 +407,15 @@ export default class SessionRestore extends Extension {
         }
         for(const x of extras){
             this._hold(x.win,n);
-            if(!agent&&this.opt('close')&&this.list('trusted').includes(x.app)&&x.win.can_close()&&
-                !state.windows.some(w=>w.app===x.app))x.win.delete(global.get_current_time());
+            if(!agent&&closable.includes(x.id)&&this._canClose(x,state))x.win.delete(global.get_current_time());
+        }
+        if(this.dynamic&&!['launch','select'].includes(mode)&&!state.legacy){
+            const target=n+(holding?1:0);
+            for(let i=wm().n_workspaces-1;i>=target;i--){
+                const desk=wm().get_workspace_by_index(i);
+                if(!desk||desk.list_windows().some(w=>!w.is_on_all_workspaces()))break;
+                Main.wm.keepWorkspaceAlive(desk,1);
+            }
         }
         if(extras.length)notify('Check '+extras.length+' extra window(s) in Review windows.');
         if(!['launch','select'].includes(mode)&&!state.legacy)

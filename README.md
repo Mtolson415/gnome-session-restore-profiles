@@ -1,46 +1,44 @@
 # Session Restore Profiles
 
-Save a window layout for each desk and switch between named arrangements from the GNOME top bar. Built for GNOME Shell 51 on Wayland.
+Save a complete GNOME desktop arrangement for each display setup. A **Workstation** can have Development and Study layouts, and **Mobile** can have its own versions with different windows, positions and workspace counts.
 
-| Writing | Focus |
+[Download the GNOME 51 extension](https://github.com/Mtolson415/gnome-session-restore-profiles/releases/latest) · [Recovery](RECOVERY.md) · [Privacy](PRIVACY.md) · [Agent integration](AI_INTEGRATION.md)
+
+## Quick start
+
+1. Arrange your windows across all workspaces. Open the grid icon in the top bar, type a name like **Development**, then choose **Save new layout**. The first save creates a setup for the connected displays.
+2. Undock, arrange the laptop screen and save **Development** there too. Choose another name for a different activity. Change setup names in **Preferences → Layouts**.
+3. Reconnect your displays. After five stable seconds, the menu previews the proposed switch for ten seconds. Choose **Switch now** or **Cancel**. A new display change cancels the old countdown. An unfamiliar setup leaves the session alone.
+4. To change a layout, turn off **Lock layout**, choose **Update layout**, then lock it again. The last three revisions are in Preferences. Editing a layout never requires enabling shortcuts.
+
+![Three virtual monitors running the Workstation layout](docs/docked.png)
+
+| Single display | Switch preview |
 | --- | --- |
-| ![Choosing a saved profile with overlapping windows](docs/writing.png) | ![Restored side-by-side windows and locked Focus profile](docs/focus.png) |
-
-These screenshots show Calculator and Text Editor in an isolated GNOME Shell 51.2 session. Loading Focus restored the editor to 620 × 640 at (490, 100).
+| ![Mobile dropdown](docs/mobile.png) | ![Review the proposed switch](docs/confirm.png) |
 
 ## Install
 
-Download the extension ZIP from [Releases](https://github.com/Mtolson415/gnome-session-restore-profiles/releases). From the download directory run
+Download the extension ZIP from Releases and run in its directory
 
 ```sh
 gnome-extensions install ./session-restore@local.shell-extension.zip
 ```
 
-Log out, log in and run `gnome-extensions enable session-restore@local`. This fork shares the original extension ID. If upgrading, back up the original extension directory and state file first, then use the install command with `--force`. A fresh login loads the new JavaScript.
+Log out and back in, then run `gnome-extensions enable session-restore@local`. Upgrading uses the same UUID as the original. Back up the directory and state files before using `--force`. A fresh login loads the new code.
 
-## Set up your desk
+## Decisions and controls
 
-1. Connect your monitors and arrange your windows. Open the grid icon on the top bar, type **Docked** and choose **Save as new profile**.
-2. Disconnect the monitors. After the display settles, arrange the laptop screen and save **Mobile**.
-3. Leave **Automatic switching** enabled. The last profile selected for each configuration loads after a display change. You can create several named layouts for the same screens and choose one under **Load profile**.
-4. New profiles start locked. To change one, unlock it, arrange the windows, select **Update current profile**, then lock it again. Unlocking alone never overwrites it.
-5. Select **Last session on these displays** to resume the rolling snapshot for that configuration. Snapshots run every minute and skip empty desktops. Turning off automatic switching leaves manual loading and login restoration available.
+- Automatic selection tries the same layout name, then the last selection in the destination setup, then its default. The menu shows the selected layout even if the windows have since moved.
+- **Restore layout** offers a full switch, layout only, launch only, preview or a single app. Preview waits for confirmation. **Undo** repositions windows still open on the same display setup. It cannot resurrect a closed process or unsaved data.
+- **Review windows** keeps unmatched windows available. A normal close request is opt-in for explicitly trusted apps. Review any unsaved changes yourself. Apps shared across a setup or globally stay open. Excluded apps are skipped.
+- **Preferences → Layouts** lets you rename, duplicate, delete, export and import layouts. Expand a layout to see a schematic of up to six workspaces and assign an existing local document path to a saved window. Unlock first. Check app IDs before loading an import.
+- **Preferences → Switching** controls timers and default behavior. **Apps** controls exclusions, review and local document launching. **Controls** contains optional shortcuts and agent access. Both start off.
 
-## Automatic display switching
+![Layout management in native preferences](docs/prefs.png)
 
-With two virtual displays active, the Docked profile restored Text Editor to the right screen. Switching back to one display restored the Mobile profile at (60, 200) with a 720 × 500 editor window. Both captures are from GNOME Shell 51.2.
+## Tested scope
 
-![Docked profile across two displays](docs/docked.png)
+GNOME Shell 51.2 on Wayland, using isolated virtual monitors, Calculator and Text Editor. The screenshots show test data. Hardware docks, app-specific session recovery and all GNOME variants are not certified. See [compatibility](COMPATIBILITY.md).
 
-![Mobile profile on one display](docs/mobile.png)
-
-## Behavior and limits
-
-- Each configuration includes monitor connectors, product and serial when available, logical bounds, scale and primary display. Changing ports, resolution, scale or arrangement may require selecting a profile again. The extension moves windows without changing your display settings.
-- Saved windows include the desktop app ID, workspace, monitor, logical frame, maximized state and fullscreen state. Missing screens fall back to the primary display. Window size constraints and GNOME workspace policies still apply.
-- Loading repositions matching windows and starts stopped apps once. Extra windows are left open. Multiple windows of one app match in order. Apps control their own tabs, documents and additional windows. Unsaved work is not backed up.
-- Local state lives in `~/.local/state/session-restore-profiles.json` by default. On first use the original `session-restore.json` is read without modifying it. Keep state files private as they include app IDs and display identifiers.
-
-## Credits
-
-Based on [Ruisi Lu's Session Restore](https://github.com/Ruisi-Lu/session-restore). The original MIT license is included.
+Based on [Ruisi Lu's Session Restore](https://github.com/Ruisi-Lu/session-restore), MIT licensed. [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md) · [Changes](CHANGELOG.md)

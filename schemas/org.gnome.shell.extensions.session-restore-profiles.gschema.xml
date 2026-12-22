@@ -21,4 +21,8 @@
 <key name="delay" type="i"><default>5</default></key>
 <key name="countdown" type="i"><default>10</default></key>
 <key name="mode" type="s"><default>'full'</default></key>
+<key name="open-menu-enabled" type="b"><default>true</default></key>
+<key name="undo-layout-enabled" type="b"><default>true</default></key>
+<key name="restore-layout-enabled" type="b"><default>true</default></key>
+<key name="pause-auto-enabled" type="b"><default>true</default></key>
 </schema></schemalist>

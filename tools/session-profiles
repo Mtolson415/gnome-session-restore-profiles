@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+"""Local CLI and optional stdio MCP adapter. No network listener."""
+import json
+import sys
+from gi.repository import Gio, GLib
+
+def call(action, layout=None):
+    if action not in ('list', 'preview', 'request'):
+        return {'error': 'Unsupported action'}
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    payload = json.dumps({'action': action, 'id': layout})
+    try:
+        result = bus.call_sync('org.gnome.Shell', '/org/gnome/Shell/SessionProfiles',
+            'org.gnome.Shell.SessionProfiles', 'Call', GLib.Variant('(s)', (payload,)),
+            None, Gio.DBusCallFlags.NONE, 3000, None)
+        return json.loads(result.unpack()[0])
+    except GLib.Error:
+        return {'error': 'Enable local agent requests in the GNOME extension.'}
+
+def rpc(message):
+    method = message['method']
+    if method == 'initialize':
+        offered = message['params'].get('protocolVersion')
+        version = offered if offered in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25') else '2025-06-18'
+        return {'protocolVersion': version, 'capabilities': {'tools': {}},
+                'serverInfo': {'name': 'session-profiles', 'version': '0.2.0'}}
+    if method == 'ping':
+        return {}
+    if method == 'tools/list':
+        return {'tools': [{'name': name, 'description': description,
+            'inputSchema': {'type': 'object', 'additionalProperties': False,
+              'properties': {} if name == 'list' else {'id': {'type': 'string'}},
+              'required': [] if name == 'list' else ['id']}}
+            for name, description in [('list','List layouts on current displays'),
+                ('preview','Show counts for a layout ID'),
+                ('request','Ask the user to switch to a layout ID')]]}
+    if method == 'tools/call':
+        args = message['params']
+        data = call(args['name'], args.get('arguments', {}).get('id'))
+        return {'content': [{'type': 'text', 'text': json.dumps(data)}], 'isError': 'error' in data}
+    raise ValueError('Unsupported method')
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['mcp']:
+        for line in sys.stdin:
+            reply = {'jsonrpc': '2.0', 'id': None}
+            try:
+                msg = json.loads(line)
+                if 'id' not in msg:
+                    continue
+                reply['id'] = msg['id']
+                reply['result'] = rpc(msg)
+            except Exception:
+                reply['error'] = {'code': -32600, 'message': 'Invalid request'}
+            print(json.dumps(reply), flush=True)
+    else:
+        print(json.dumps(call(*sys.argv[1:3] or ['list']), indent=2))
