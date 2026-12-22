@@ -1,0 +1,10 @@
+{
+  "uuid": "session-restore@local",
+  "name": "Session Restore Profiles",
+  "description": "Save named window layouts and restore apps, workspaces and window positions for each display configuration.",
+  "shell-version": ["51"],
+  "version": 1,
+  "version-name": "0.1.0",
+  "url": "https://github.com/Mtolson415/gnome-session-restore-profiles",
+  "session-modes": ["user", "unlock-dialog"]
+}
