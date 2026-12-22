@@ -1,0 +1,5 @@
+import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {fill} from './preferences.js';
+export default class Preferences extends ExtensionPreferences {
+    fillPreferencesWindow(window){fill(window,this.getSettings());}
+}

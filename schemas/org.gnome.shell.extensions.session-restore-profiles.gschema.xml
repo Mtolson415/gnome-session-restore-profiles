@@ -1,0 +1,24 @@
+<schemalist><schema id="org.gnome.shell.extensions.session-restore-profiles" path="/org/gnome/shell/extensions/session-restore-profiles/">
+<key name="auto" type="b"><default>true</default></key>
+<key name="startup" type="b"><default>true</default></key>
+<key name="launch" type="b"><default>true</default></key>
+<key name="review" type="b"><default>true</default></key>
+<key name="close" type="b"><default>false</default></key>
+<key name="documents" type="b"><default>true</default></key>
+<key name="titles" type="b"><default>true</default></key>
+<key name="names" type="b"><default>true</default></key>
+<key name="proportional" type="b"><default>false</default></key>
+<key name="resume" type="b"><default>false</default></key>
+<key name="shortcuts" type="b"><default>false</default></key>
+<key name="agents" type="b"><default>false</default></key>
+<key name="open-menu" type="as"><default>[]</default></key>
+<key name="restore-layout" type="as"><default>[]</default></key>
+<key name="undo-layout" type="as"><default>[]</default></key>
+<key name="pause-auto" type="as"><default>[]</default></key>
+<key name="ignore" type="s"><default>''</default></key>
+<key name="global-apps" type="s"><default>''</default></key>
+<key name="trusted" type="s"><default>''</default></key>
+<key name="delay" type="i"><default>5</default></key>
+<key name="countdown" type="i"><default>10</default></key>
+<key name="mode" type="s"><default>'full'</default></key>
+</schema></schemalist>

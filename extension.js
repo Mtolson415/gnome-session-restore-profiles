@@ -7,66 +7,100 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {destination,match,update} from './model.js';
+import {uuid,openStore,path,write,reload} from './store.js';
+import {bindings} from './options.js';
+import {Agent} from './agent.js';
 
-const STATE_FILE = GLib.build_filenamev([GLib.get_user_state_dir(), 'session-restore.json']);
-const PROFILES = GLib.build_filenamev([GLib.get_user_state_dir(), 'session-restore-profiles.json']);
-const SAVE_INTERVAL_S = 60;
-const PLACE_WINDOW_S = 120;
+const PLACE_WINDOW_S=45;
+const wm=()=>global.workspace_manager;
+const notify=msg=>Main.notify('Session Restore',msg);
 
-// Snapshots run on a timer because gnome-shell gets no reliable hook before apps
-// are killed at logout; a snapshot taken mid-teardown can drop a few apps once.
 export default class SessionRestore extends Extension {
     enable() {
-        this._tracker = Shell.WindowTracker.get_default();
-        this._layout = this._key();
-        if (GLib.file_test(PROFILES, GLib.FileTest.EXISTS)) {
-            this._db = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(PROFILES)[1]));
-        } else {
-            this._db = {auto:true, items:[], selected:{}, sessions:{}};
-            if (GLib.file_test(STATE_FILE, GLib.FileTest.EXISTS))
-                this._db.sessions[this._layout] = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(STATE_FILE)[1]));
-        }
-        this._button = new PanelMenu.Button(0.5, 'Session Restore');
-        this._button.add_child(new St.Icon({icon_name:'view-grid-symbolic', style_class:'system-status-icon'}));
-        Main.panel.addToStatusArea(this.uuid, this._button);
-        this._refresh();
-        this._deferred = false;
-        this._modeId = Main.sessionMode.connect('updated', () => {
-            this._button.visible = !Main.sessionMode.isLocked;
-            if (this._deferred && !Main.sessionMode.isLocked) {
-                this._deferred = false;
-                this._changed();
-            }
+        this.settings=this.getSettings();
+        this._tracker=Shell.WindowTracker.get_default();
+        this.ids=new WeakMap();
+        this.review=new Set();
+        this.keys=[];
+        this.wmPrefs=new Gio.Settings({schema_id:'org.gnome.desktop.wm.preferences'});
+        this.dynamic=new Gio.Settings({schema_id:'org.gnome.mutter'}).get_boolean('dynamic-workspaces');
+        this._layout=this._key();
+        this.store=openStore(this._layout,this.settings);
+        this._button=new PanelMenu.Button(0.5,'Session Restore');
+        this._button.add_child(new St.Icon({icon_name:'view-grid-symbolic',style_class:'system-status-icon'}));
+        Main.panel.addToStatusArea(this.uuid,this._button);
+        this._button.menu.connect('open-state-changed',(_,open)=>{
+            if(open){this._reload();this._refresh();}
         });
-        this._monitorId = Main.layoutManager.connect('monitors-changed', () => this._changed());
-        this._saveId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, SAVE_INTERVAL_S, () => {
-            this._save();
+        this._modeId=Main.sessionMode.connect('updated',()=>{
+            this._button.visible=!Main.sessionMode.isLocked;
+            if(Main.sessionMode.isLocked){this._cancel();this._stopPlacing();}
+            else if(this._deferred||this.opt('resume'))this._changed(true);
+        });
+        this._monitorId=Main.layoutManager.connect('monitors-changed',()=>this._changed());
+        this._settingsId=this.settings.connect('changed',(_,k)=>{
+            if(k==='agents'||k==='shortcuts'||k in bindings)this._integrations();
+            if(!this.opt('auto') && this.pending?.automatic)this._cancel();
+        });
+        this._integrations();
+        this._saveId=GLib.timeout_add_seconds(0,60,()=>{
+            try {this._save();} catch(e){console.error(e);}
             return GLib.SOURCE_CONTINUE;
         });
-        if (Main.layoutManager._startingUp)
-            this._startupId = Main.layoutManager.connect('startup-complete', () => {
-                Main.layoutManager.disconnect(this._startupId);
-                this._startupId = null;
-                this._layout = this._key();
-                this._refresh();
-                this._restore();
-            });
-        else
-            this._restore();
+        const start=()=>{
+            this._layout=this._key();
+            this.current=this.parent?.layouts.find(x=>x.id===this.parent.last)?.name;
+            this._refresh();
+            if(this.opt('startup')&&!Main.sessionMode.isLocked){
+                const state=this.active?.state??this.db.sessions[this._layout];
+                if(state?.windows.length)this._apply(state,'full',true);
+            }
+        };
+        if(Main.layoutManager._startingUp)this._startupId=Main.layoutManager.connect('startup-complete',start);
+        else start();
     }
 
     disable() {
-        if (this._startupId) Main.layoutManager.disconnect(this._startupId);
-        if (this._modeId) Main.sessionMode.disconnect(this._modeId);
-        if (this._monitorId) Main.layoutManager.disconnect(this._monitorId);
+        this._cancel();
         this._stopPlacing();
-        if (this._saveId) GLib.source_remove(this._saveId);
-        if (this._changeId) GLib.source_remove(this._changeId);
-        this._button?.destroy();
-        this._startupId = this._saveId = this._changeId = this._monitorId = null;
-        this._tracker = this._button = null;
+        this.agent?.destroy();
+        for(const k of this.keys)Main.wm.removeKeybinding(k);
+        for(const id of [this._saveId,this._changeId,this._holdId])if(id)GLib.source_remove(id);
+        if(this._startupId)Main.layoutManager.disconnect(this._startupId);
+        Main.layoutManager.disconnect(this._monitorId);
+        Main.sessionMode.disconnect(this._modeId);
+        this.settings.disconnect(this._settingsId);
+        this._button.destroy();
+        this._startupId=this._changeId=this._holdId=null;
+        this.review.clear();
     }
 
+    get db(){return this.store.db;}
+    get parent(){return this.db.parents.find(p=>p.key===this._layout);}
+    get active(){return this.parent?.layouts.find(l=>l.id===this.parent.last);}
+    opt(k){return this.settings.get_boolean(k);}
+    list(k){return this.settings.get_string(k).split(/[\s,]+/).filter(Boolean);}
+    _reload(){this.store=reload();}
+    _persist(){
+        try {this.store.etag=write(path,this.db,this.store.etag);}
+        catch(e){this._reload();notify('Layouts changed elsewhere. Please try again.');throw e;}
+    }
+    _integrations(){
+        this.agent?.destroy();
+        this.agent=this.opt('agents')?new Agent(this):null;
+        for(const k of this.keys)Main.wm.removeKeybinding(k);
+        this.keys=[];
+        if(!this.opt('shortcuts'))return;
+        const actions=[()=>this._button.menu.toggle(),()=>this._request(this.active),
+            ()=>this._undo(),()=>this.settings.set_boolean('auto',!this.opt('auto'))];
+        Object.keys(bindings).forEach((k,i)=>{
+            if(!this.settings.get_strv(k).length)return;
+            if(Main.wm.addKeybinding(k,this.settings,Meta.KeyBindingFlags.NONE,Shell.ActionMode.NORMAL,actions[i]))
+                this.keys.push(k);
+            else notify('Shortcut unavailable for '+bindings[k]);
+        });
+    }
     _screens() {
         const ids = new Map();
         for (const m of global.backend.get_monitor_manager().get_logical_monitors())
@@ -82,132 +116,263 @@ export default class SessionRestore extends Extension {
     _key() {
         return JSON.stringify(this._screens().sort((a,b) => a.id.localeCompare(b.id)));
     }
-
-    _persist() {
-        Gio.File.new_for_path(PROFILES).replace_contents(new TextEncoder().encode(JSON.stringify(this._db)),
-            null, false, Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-    }
-
-    _write() {
-        this._persist();
-        this._refresh();
-    }
-
-    _refresh() {
-        const menu = this._button.menu;
+    _refresh(){
+        const menu=this._button.menu;
         menu.removeAll();
-        const db = this._db;
-        const current = db.items.find(p => p.name === db.selected[this._layout]);
-        const label = current?.name ?? 'Last session';
-        menu.addAction(label + ' · ' + this._screens().length + (this._screens().length === 1 ? ' display' : ' displays'), () => {}).setSensitive(false);
-        const toggle = (label, value, change) => {
-            const item = new PopupMenu.PopupSwitchMenuItem(label, value);
-            item.connect('toggled', (_,on) => {
-                change(on);
-                this._persist();
-            });
+        const sub=(label)=>{
+            const item=new PopupMenu.PopupSubMenuMenuItem(label);
+            menu.addMenuItem(item);
+            return item.menu;
+        };
+        const toggle=(label,value,fn)=>{
+            const item=new PopupMenu.PopupSwitchMenuItem(label,value);
+            item.connect('toggled',(_,on)=>fn(on));
             menu.addMenuItem(item);
         };
-        toggle('Automatic switching', db.auto, on => db.auto = on);
-        if (current)
-            toggle('Lock profile', current.locked, on => current.locked = on);
-        const field = new PopupMenu.PopupBaseMenuItem({activate:false, can_focus:false});
-        const entry = new St.Entry({hint_text:'New profile name', x_expand:true});
+        const p=this.parent,l=this.active;
+        if(this.pending){
+            const b=this.pending;
+            this.label=menu.addAction(b.title,()=>{}).label;
+            menu.addAction(b.detail,()=>{}).setSensitive(false);
+            menu.addAction('Switch now',()=>this._execute());
+            menu.addAction('Cancel',()=>this._cancel());
+            return;
+        }
+        const setup=p?.name??(this._screens().length===1?'Mobile':'Workstation');
+        menu.addAction(setup+'  ·  '+(l?.name??'Current session'),()=>{}).setSensitive(false);
+        if(p?.layouts.length){
+            const layouts=sub('Switch layout');
+            for(const x of p.layouts)layouts.addAction(x.name+(x.locked?'  🔒':''),()=>this._request(x));
+        }
+        const field=new PopupMenu.PopupBaseMenuItem({activate:false,can_focus:false});
+        const entry=new St.Entry({hint_text:'New layout name',x_expand:true});
         field.add_child(entry);
         menu.addMenuItem(field);
-        const save = () => {
-            const name = entry.get_text().trim().slice(0,40);
-            if (!name || db.items.some(p => p.name === name)) {
-                Main.notify('Session Restore', 'Enter a new, unique profile name.');
-                return;
-            }
-            if (this._changeId || this._layout !== this._key()) return;
-            db.items.push({name, locked:true, windows:this._snapshot()});
-            db.selected[this._layout] = name;
+        const save=()=>{
+            const name=entry.get_text().trim().slice(0,48);
+            if(!name||p?.layouts.some(x=>x.name===name))return notify('Choose a unique layout name.');
+            if(this._layout!==this._key()||this._changeId)return notify('Wait for displays to settle.');
+            const group=p??{name:setup,key:this._layout,layouts:[]};
+            if(!p)this.db.parents.push(group);
+            const x={id:uuid(),name,locked:true,history:[],state:this._snapshot()};
+            group.layouts.push(x);
+            group.last=x.id;
+            group.primary??=x.id;
+            this.current=name;
+            this._persist();
             menu.close();
-            this._write();
+            notify('Saved '+setup+' / '+name);
         };
-        entry.clutter_text.connect('activate', save);
-        menu.addAction('Save as new profile', save);
-        if (current)
-            menu.addAction('Update current profile', () => {
-                if (!current.locked && !this._changeId && this._key() === this._layout) {
-                    current.windows = this._snapshot();
-                    this._write();
-                }
-            }).setSensitive(!current.locked);
-        const load = new PopupMenu.PopupSubMenuMenuItem('Load profile');
-        menu.addMenuItem(load);
-        for (const p of db.items)
-            load.menu.addAction(p.name, () => this._load(p));
-        load.menu.addAction('Last session on these displays', () => this._load(null));
+        entry.clutter_text.connect('activate',save);
+        menu.addAction('Save new layout',save);
+        if(l){
+            toggle('Lock layout',l.locked,on=>{l.locked=on;this._persist();edit.setSensitive(!on);});
+            const edit=menu.addAction('Update layout',()=>{
+                if(this._changeId||this._layout!==this._key())return;
+                const s=this._snapshot();
+                for(const w of s.windows)w.document=l.state.windows.find(a=>a.id===w.id)?.document;
+                update(l,s);this._persist();notify('Layout updated');
+            });
+            edit.setSensitive(!l.locked);
+            const modes=sub('Restore layout');
+            for(const [key,label] of Object.entries({full:'Full restore',layout:'Move open windows only',launch:'Open missing apps only',preview:'Preview changes'}))
+                modes.addAction(label,()=>this._request(l,key));
+            for(const app of new Set(l.state.windows.map(w=>w.app)))
+                modes.addAction('Only '+app.replace(/\.desktop$/,''),()=>this._request(l,'select',false,app));
+        }
+        if(this.review.size){
+            const r=sub('Review windows ('+this.review.size+')');
+            for(const w of this.review){
+                const name=this._tracker.get_window_app(w)?.get_name()??'Window';
+                r.addAction('View '+name,()=>Main.activateWindow(w));
+                r.addAction('Request close · '+name,()=>w.delete(global.get_current_time()));
+            }
+        }
+        if(this.db.undo?.key===this._layout)menu.addAction('Undo last switch',()=>this._undo());
+        toggle('Automatic switching',this.opt('auto'),v=>this.settings.set_boolean('auto',v));
+        menu.addAction('Preferences',()=>this.openPreferences());
     }
 
-    _load(profile) {
-        if (this._changeId || this._key() !== this._layout) return;
-        this._db.selected[this._layout] = profile?.name ?? null;
-        this._write();
-        this._restore();
+    _cancel(){
+        if(this.timer)GLib.source_remove(this.timer);
+        this.timer=null;
+        if(this.pending)this._button.menu.close();
+        this.pending=null;
     }
-
-    _changed() {
+    _changed(force=false){
+        this._cancel();
         this._stopPlacing();
-        if (this._changeId) GLib.source_remove(this._changeId);
-        this._changeId = GLib.timeout_add(0, 1800, () => {
-            this._changeId = null;
-            this._layout = this._key();
-            this._refresh();
-            this._deferred = Main.sessionMode.isLocked;
-            if (this._db.auto && !this._deferred)
-                this._restore();
+        if(this._changeId)GLib.source_remove(this._changeId);
+        this._changeId=GLib.timeout_add(0,Math.max(100,this.settings.get_int('delay')*1000),()=>{
+            this._changeId=null;
+            this._deferred=Main.sessionMode.isLocked;
+            if(this._deferred)return GLib.SOURCE_REMOVE;
+            this._reload();
+            const old=this._layout;
+            this._layout=this._key();
+            if((old!==this._layout||force)&&this.opt('auto')){
+                const next=destination(this.parent,this.current);
+                if(next)this._request(next,null,true);
+                else notify('New display setup. Save a layout from the grid menu.');
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
-
-    _place(win, saved) {
-        const screens = this._screens();
-        let i = screens.findIndex(m => m.id === saved.screen?.id);
-        if (i < 0) i = saved.screen ? global.display.get_primary_monitor()
-            : screens.findIndex(m => saved.rect[0] >= m.x && saved.rect[0] < m.x+m.width &&
-                saved.rect[1] >= m.y && saved.rect[1] < m.y+m.height);
-        if (!screens[i]) i = global.display.get_primary_monitor();
-        if (!screens[i]) return;
-        if (win.is_fullscreen() && !saved.full) win.unmake_fullscreen();
-        if (win.is_maximized() && !saved.max) win.unmaximize();
-        if (win.get_monitor() !== i) win.move_to_monitor(i);
-        const m = screens[i], old = saved.screen ?? m;
-        const [x,y,w,h] = saved.rect;
-        const width = Math.min(w,m.width), height = Math.min(h,m.height);
-        const left = m.x + Math.max(0,Math.min(x-old.x,m.width-width));
-        const top = m.y + Math.max(0,Math.min(y-old.y,m.height-height));
-        if (!saved.max && !saved.full)
-            win.move_resize_frame(false,left,top,width,height);
-        if (saved.max && !win.is_maximized()) win.maximize();
-        if (saved.full && !win.is_fullscreen()) win.make_fullscreen();
+    _plan(state){
+        const live=this._live();
+        const plan=match(state.windows,live);
+        plan.extras=plan.extras.filter(w=>!this.list('global-apps').includes(w.app)&&
+            !this.parent?.shared?.includes(w.app)&&!this.review.has(w.win));
+        plan.apps=[...new Set(plan.left.map(x=>x.app))].filter(id=>
+            Shell.AppSystem.get_default().lookup_app(id)?.get_state()===Shell.AppState.STOPPED);
+        return plan;
     }
-
-    _save() {
-        if (this._changeId || Main.sessionMode.isLocked || this._layout !== this._key()) return;
-        const windows = this._snapshot();
-        if (!windows.length) return;
-        this._db.sessions[this._layout] = windows;
+    _request(l,mode=null,automatic=false,app=null,agent=false){
+        if(!l||this._changeId||Main.sessionMode.isLocked||this._key()!==this._layout)return;
+        this._cancel();
+        mode??=this.settings.get_string('mode');
+        const state=app?{...l.state,windows:l.state.windows.filter(w=>w.app===app)}:l.state;
+        const {pairs,extras,apps}=this._plan(state);
+        const n=automatic?Math.max(0,this.settings.get_int('countdown')):0;
+        const title=(agent?'Agent request · ':'')+this.parent.name+' / '+l.name;
+        const detail=[(mode==='launch'?0:pairs.length)+' move',
+            (mode==='layout'||!this.opt('launch')?0:apps.length)+' open',
+            (['full','preview'].includes(mode)?extras.length:0)+' extra',state.count+' desks'].join(' · ');
+        this.pending={id:l.id,key:this._layout,mode:mode==='preview'?'full':mode,app,automatic,title,detail,etag:this.store.etag,agent};
+        this._button.menu.open();
+        if(automatic&&mode!=='preview'&&!agent){
+            let left=n;
+            if(!left)return this._execute();
+            this.label.text=title+' · '+left+'s';
+            this.timer=GLib.timeout_add(0,1000,()=>{
+                if(!this._button.menu.isOpen){this.timer=null;this._cancel();return GLib.SOURCE_REMOVE;}
+                if(--left>0){this.label.text=title+' · '+left+'s';return GLib.SOURCE_CONTINUE;}
+                this.timer=null;
+                this._execute();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+    _execute(){
+        const b=this.pending;
+        this._cancel();
+        this._reload();
+        if(!b||this._key()!==b.key||Main.sessionMode.isLocked||this._changeId||b.etag!==this.store.etag)
+            return notify('Setup changed. Select the layout again.');
+        const l=this.parent.layouts.find(x=>x.id===b.id);
+        if(!l)return;
+        this.db.undo={key:b.key,state:this._snapshot(true),last:this.parent.last};
+        if(['full','layout'].includes(b.mode)){this.parent.last=l.id;this.current=l.name;}
+        this._persist();
+        try {this._apply(b.app?{...l.state,windows:l.state.windows.filter(w=>w.app===b.app)}:l.state,b.mode,false,b.agent);}
+        catch(e){console.error(e);notify('Restore incomplete. Use Undo last switch.');}
+    }
+    _undo(){
+        this._reload();
+        const u=this.db.undo;
+        if(!u||u.key!==this._key()||this._changeId||Main.sessionMode.isLocked)return;
+        this._cancel();
+        if(this.parent)this.parent.last=u.last;
+        this.current=this.active?.name;
+        this.db.undo=null;
+        this._persist();
+        this._apply(u.state,'layout',true);
+    }
+    _live(){
+        const screens=this._screens(), result=[];
+        for(const actor of global.get_window_actors()){
+            const win=actor.meta_window;
+            if(win.get_window_type()!==Meta.WindowType.NORMAL||win.is_skip_taskbar())continue;
+            const app=this._tracker.get_window_app(win);
+            if(!app||app.is_window_backed()||this.list('ignore').includes(app.get_id()))continue;
+            if(!this.ids.has(win))this.ids.set(win,uuid());
+            const r=win.get_frame_rect();
+            result.push({win,id:this.ids.get(win),app:app.get_id(),ws:win.get_workspace()?.index()??0,
+                screen:screens[win.get_monitor()],rect:[r.x,r.y,r.width,r.height],
+                above:win.is_above(),sticky:win.is_on_all_workspaces(),min:win.minimized,
+                full:win.is_fullscreen(),max:win.is_maximized(),
+                title:this.opt('titles')&&win.title?GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,win.title,-1):null});
+        }
+        return result;
+    }
+    _snapshot(all=false){
+        const windows=this._live().filter(x=>all||!this.review.has(x.win)).map(({win,...x})=>x);
+        const holding=!all&&this.review.size&&this.holding?.index()>=0?this.holding.index():-1;
+        const names=this.wmPrefs.get_strv('workspace-names');
+        if(holding>=0){
+            names.splice(holding,1);
+            for(const w of windows)if(w.ws>holding)w.ws--;
+        }
+        const count=Math.max(1,wm().n_workspaces-(holding>=0?1:0),...windows.map(w=>w.ws+1));
+        return {count,names:names.slice(0,count),windows,active:Math.min(count-1,wm().get_active_workspace_index())};
+    }
+    _save(){
+        if(this._changeId||this.pending||Main.sessionMode.isLocked||this._key()!==this._layout)return;
+        const s=this._snapshot();
+        if(!s.windows.length)return;
+        this._reload();
+        this.db.sessions[this._layout]=s;
         this._persist();
     }
-
-    _restore() {
+    _desks(n){
+        if(!this.dynamic)this.wmPrefs.set_int('num-workspaces',Math.min(36,n));
+        for(let i=wm().n_workspaces;i<n;i++)wm().append_new_workspace(false,global.get_current_time());
+        for(let i=0;i<n;i++){
+            const desk=wm().get_workspace_by_index(i);
+            if(desk)Main.wm.keepWorkspaceAlive(desk,65000);
+        }
+    }
+    _hold(win,n){
+        if(!this.review.has(win)){
+            this.review.add(win);
+            win.connectObject('unmanaged',()=>this.review.delete(win),this._button);
+        }
+        if(this.opt('review')){
+            this.holding=wm().get_workspace_by_index(n);
+            if(win.is_on_all_workspaces())win.unstick();
+            win.change_workspace_by_index(n,false);
+        }else if(win.can_minimize())win.minimize();
+    }
+    _apply(state,mode,startup=false,agent=false){
         this._stopPlacing();
-        const profile = this._db.items.find(p => p.name === this._db.selected[this._layout]);
-        this._pending = [...(profile?.windows ?? this._db.sessions[this._layout] ?? [])];
-        if (!this._pending.length) return;
-
-        // Dynamic workspaces collapse empty ones before their windows show up
-        const workspaceManager = global.workspace_manager;
-        const lastWs = Math.max(-1, ...this._pending.map(s => s.ws));
-        while (workspaceManager.n_workspaces <= lastWs)
-            workspaceManager.append_new_workspace(false, global.get_current_time());
-        for (let i = 0; i <= lastWs; i++)
-            Main.wm.keepWorkspaceAlive(workspaceManager.get_workspace_by_index(i), PLACE_WINDOW_S * 1000);
-
+        const plan=this._plan(state);
+        const full=mode==='full'&&!startup;
+        const extras=full?plan.extras:[];
+        const holding=this.opt('review')&&(extras.length||this.review.size);
+        const n=state.count;
+        if(!['launch','select'].includes(mode)){
+            if(this._holdId)GLib.source_remove(this._holdId);
+            this._holdId=null;
+            this._desks(n+(holding?1:0));
+            if(this.dynamic&&!state.legacy)this._holdId=GLib.timeout_add_seconds(0,50,()=>{
+                for(let i=0;i<n;i++){
+                    const desk=wm().get_workspace_by_index(i);
+                    if(desk)Main.wm.keepWorkspaceAlive(desk,65000);
+                }
+                return GLib.SOURCE_CONTINUE;
+            });
+            if(this.opt('names')&&!state.legacy)this.wmPrefs.set_strv('workspace-names',state.names);
+            for(const win of this.review)this._hold(win,n);
+        }
+        for(const [saved,live] of plan.pairs){
+            if(mode==='launch')continue;
+            this.review.delete(live.win);
+            this.ids.set(live.win,saved.id);
+            if(!saved.sticky&&live.win.is_on_all_workspaces())live.win.unstick();
+            live.win.change_workspace_by_index(saved.ws,false);
+            this._place(live.win,saved);
+        }
+        for(const x of extras){
+            this._hold(x.win,n);
+            if(!agent&&this.opt('close')&&this.list('trusted').includes(x.app)&&x.win.can_close()&&
+                !state.windows.some(w=>w.app===x.app))x.win.delete(global.get_current_time());
+        }
+        if(extras.length)notify('Check '+extras.length+' extra window(s) in Review windows.');
+        if(!['launch','select'].includes(mode)&&!state.legacy)
+            wm().get_workspace_by_index(state.active)?.activate(global.get_current_time());
+        if(mode==='layout'||!this.opt('launch'))return;
+        this._pending=plan.left.filter(w=>!this.list('ignore').includes(w.app));
+        if(!this._pending.length)return;
         this._watched = new Map();
         this._createdId = global.display.connect('window-created', (_display, win) => this._watch(win));
         // A window that an app activates on a workspace the user is not on asks for attention
@@ -222,21 +387,54 @@ export default class SessionRestore extends Extension {
             return GLib.SOURCE_REMOVE;
         });
 
-        for (const actor of global.get_window_actors()) {
-            const win = actor.meta_window;
-            if (win.get_window_type() !== Meta.WindowType.NORMAL || win.is_skip_taskbar()) continue;
-            const saved = this._claim(win);
-            if (saved) this._place(win, saved);
+        const launched=new Set();
+        for(const w of this._pending){
+            try{
+                const app=Shell.AppSystem.get_default().lookup_app(w.app);
+                if(!app){notify('Missing application: '+w.app);continue;}
+                if(w.document&&this.opt('documents')&&!plan.pairs.some(([s])=>s.document===w.document)){
+                    const file=Gio.File.new_for_path(w.document);
+                    if(!file.query_exists(null)){notify('Assigned document unavailable for '+w.app);continue;}
+                    app.get_app_info().launch([file],global.create_app_launch_context(0,w.ws));
+                }else if(plan.apps.includes(w.app)&&!launched.has(w.app)){
+                    app.launch(0,w.ws,Shell.AppLaunchGpu.APP_PREF);
+                }else if(!plan.apps.includes(w.app))notify('Review unmatched windows for '+w.app);
+                launched.add(w.app);
+            }catch(e){notify('Could not open '+w.app);}
         }
-        const appSystem = Shell.AppSystem.get_default();
-        for (const appId of new Set(this._pending.map(s => s.app))) {
-            const app = appSystem.lookup_app(appId);
-            if (app?.get_state() === Shell.AppState.STOPPED)
-                app.launch(0, -1, Shell.AppLaunchGpu.APP_PREF);
-        }
-
     }
 
+    _place(win, saved) {
+        const screens = this._screens();
+        let i = screens.findIndex(m => m.id === saved.screen?.id);
+        if (i < 0) i = saved.screen ? global.display.get_primary_monitor()
+            : screens.findIndex(m => saved.rect[0] >= m.x && saved.rect[0] < m.x+m.width &&
+                saved.rect[1] >= m.y && saved.rect[1] < m.y+m.height);
+        if (!screens[i]) i = global.display.get_primary_monitor();
+        if (!screens[i]) return;
+        if (win.is_fullscreen() && !saved.full) win.unmake_fullscreen();
+        if (win.is_maximized() && !saved.max) win.unmaximize();
+        if (win.get_monitor() !== i) win.move_to_monitor(i);
+        const m = screens[i], old = saved.screen ?? m;
+        let [x,y,w,h] = saved.rect;
+        if(this.opt("proportional")&&old.width&&old.height){
+            x=old.x+Math.round((x-old.x)*m.width/old.width); y=old.y+Math.round((y-old.y)*m.height/old.height);
+            w=Math.round(w*m.width/old.width); h=Math.round(h*m.height/old.height);
+        }
+        const width = Math.min(w,m.width), height = Math.min(h,m.height);
+        const left = m.x + Math.max(0,Math.min(x-old.x,m.width-width));
+        const top = m.y + Math.max(0,Math.min(y-old.y,m.height-height));
+        if (!saved.max && !saved.full)
+            win.move_resize_frame(false,left,top,width,height);
+        if (saved.max && !win.is_maximized()) win.maximize();
+        if (saved.full && !win.is_fullscreen()) win.make_fullscreen();
+        if(saved.sticky)win.stick();
+        else if(win.is_on_all_workspaces())win.unstick();
+        if(saved.above)win.make_above();
+        else if(win.is_above())win.unmake_above();
+        if(saved.min&&win.can_minimize())win.minimize();
+        else if(!saved.min&&win.minimized)win.unminimize();
+    }
     _stopPlacing() {
         if (this._createdId)
             global.display.disconnect(this._createdId);
@@ -326,35 +524,17 @@ export default class SessionRestore extends Extension {
         });
     }
 
-    _claim(win) {
-        const appId = this._tracker.get_window_app(win)?.get_id();
-        const i = this._pending.findIndex(s => s.app === appId);
-        if (i < 0)
-            return null;
-        // Windows of the same app are matched in save order, not by identity
-        const [saved] = this._pending.splice(i, 1);
-        win.change_workspace_by_index(saved.ws, false);
+    _claim(win){
+        if(win.get_window_type()!==Meta.WindowType.NORMAL||win.is_skip_taskbar())return null;
+        const app=this._tracker.get_window_app(win)?.get_id();
+        const options=this._pending.filter(w=>w.app===app);
+        const hash=win.title&&GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,win.title,-1);
+        const hits=options.filter(w=>hash&&w.title===hash);
+        const saved=options.length===1?options[0]:hits.length===1?hits[0]:null;
+        if(!saved)return null;
+        this._pending.splice(this._pending.indexOf(saved),1);
+        this.ids.set(win,saved.id);
+        win.change_workspace_by_index(saved.ws,false);
         return saved;
-    }
-
-    _snapshot() {
-        const screens = this._screens();
-        return global.get_window_actors()
-            .map(actor => actor.meta_window)
-            .filter(win => win.get_window_type() === Meta.WindowType.NORMAL && !win.is_skip_taskbar())
-            .map(win => ({win, app: this._tracker.get_window_app(win)}))
-            .filter(({app}) => app && !app.is_window_backed())
-            .map(({win, app}) => {
-                const r = win.get_frame_rect();
-                return {
-                    app: app.get_id(),
-                    ws: win.get_workspace()?.index() ?? 0,
-                    screen: screens[win.get_monitor()],
-                    full: win.is_fullscreen(),
-                    max: win.is_maximized(),
-                    rect: [r.x, r.y, r.width, r.height],
-                };
-            });
-
     }
 }
