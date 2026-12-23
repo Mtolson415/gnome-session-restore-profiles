@@ -1,3 +1,4 @@
+import {compatible,player,conversation,moveOrder,labels,distance} from './layout.js';
 import St from 'gi://St';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -21,6 +22,7 @@ export default class SessionRestore extends Extension {
         this.settings=this.getSettings();
         this._tracker=Shell.WindowTracker.get_default();
         this.ids=new WeakMap();
+        this.previousOrder=null;
         this.review=new Set();
         this.keys=[];
         this.wmPrefs=new Gio.Settings({schema_id:'org.gnome.desktop.wm.preferences'});
@@ -123,6 +125,52 @@ export default class SessionRestore extends Extension {
     _key() {
         return JSON.stringify(this._screens().sort((a,b) => a.id.localeCompare(b.id)));
     }
+    _workspaceMenu(menu){
+        const n=wm().n_workspaces;
+        const current=wm().get_active_workspace_index();
+        const names=this.wmPrefs.get_strv('workspace-names');
+        const title=i=>'W'+(i+1)+(names[i]?' · '+names[i]:'');
+        const organized=new PopupMenu.PopupSubMenuMenuItem('Arrange workspaces');
+        menu.addMenuItem(organized);
+        const list=organized.menu;
+        if(this.review.size&&this.holding?.index()>=0){
+            list.addAction('Finish reviewing windows first',()=>{}).setSensitive(false);
+            return;
+        }
+        const state={count:n,groups:Array.from({length:n},(_,i)=>this.deskGroups?.get(wm().get_workspace_by_index(i)))};
+        const move=(to,mode)=>this._order(moveOrder(state,current,to,mode));
+        if(this.previousOrder)list.addAction('Undo reordering',()=>this._undoOrder());
+        if(current>0)list.addAction('Move '+title(current)+' up',()=>move(current-1));
+        if(current<n-1)list.addAction('Move '+title(current)+' down',()=>move(current+1));
+        for(let i=0;i<n;i++){
+            if(i===current)continue;
+            list.addAction('Move current to '+title(i),()=>move(i));
+            list.addAction('Swap with '+title(i),()=>move(i,'swap'));
+            if(state.groups?.[current])list.addAction('Move group to '+title(i),()=>move(i,'group'));
+        }
+    }
+    _order(order,undo=false){
+        if(this._changeId||this._key()!==this._layout||order.length!==wm().n_workspaces||
+            new Set(order).size!==order.length||order.some(i=>i<0||i>=order.length))
+            return notify('Workspace list changed. Reopen the menu.');
+        this._stopPlacing();
+        const desks=order.map((_,i)=>wm().get_workspace_by_index(i));
+        const names=this.wmPrefs.get_strv('workspace-names');
+        this.previousOrder=undo?null:{desks,names};
+        const current=wm().get_active_workspace();
+        for(const [i,old] of order.entries()){
+            if(desks[old].index()!==i)wm().reorder_workspace(desks[old],i);
+        }
+        if(names.length)this._setWm('workspace-names',order.map(i=>names[i]??''));
+        current.activate(global.get_current_time());
+        notify(undo?'Workspace order restored':'Reordered. Update an unlocked layout to save.');
+    }
+    _undoOrder(){
+        const old=this.previousOrder;
+        if(!old)return;
+        this._order(old.desks.map(d=>d.index()),true);
+    }
+
     _refresh(){
         const menu=this._button.menu;
         menu.removeAll();
@@ -177,7 +225,11 @@ export default class SessionRestore extends Extension {
             const edit=menu.addAction('Update layout',()=>{
                 if(this._changeId||this._layout!==this._key())return;
                 const s=this._snapshot();
-                for(const w of s.windows)w.document=l.state.windows.find(a=>a.id===w.id)?.document;
+                for(const w of s.windows){
+                    const old=l.state.windows.find(a=>a.id===w.id);
+                    w.document=old?.document;
+                    w.link??=old?.link;
+                }
                 update(l,s);this._persist();notify('Layout updated');
             });
             edit.setSensitive(!l.locked);
@@ -205,6 +257,19 @@ export default class SessionRestore extends Extension {
             }
         }
         if(this.db.undo?.key===this._layout)menu.addAction('Undo last switch',()=>this._undo());
+        this._workspaceMenu(menu);
+        if(l){
+            const windows=sub('Window assignments');
+            const codes=labels(l.state,JSON.parse(p.key));
+            l.state.windows.forEach((w,i)=>{
+                const name=player(w)?'Spotify '+player(w):Shell.AppSystem.get_default().lookup_app(w.app)?.get_name()??w.app;
+                windows.addAction(name+' · '+codes[i],()=>{
+                    const live=this._plan(l.state).pairs.find(([a])=>a.id===w.id);
+                    if(live)Main.activateWindow(live[1].win);
+                    else notify('Window is not currently open.');
+                });
+            });
+        }
         toggle('Automatic switching',this.opt('auto'),v=>this.settings.set_boolean('auto',v));
         menu.addAction('Preferences',()=>this.openPreferences());
     }
@@ -216,6 +281,7 @@ export default class SessionRestore extends Extension {
         this._button.menu.close();
     }
     _changed(force=false){
+        this.previousOrder=null;
         this._cancel();
         this._stopPlacing();
         if(this._changeId)GLib.source_remove(this._changeId);
@@ -314,7 +380,8 @@ export default class SessionRestore extends Extension {
             if(!app||app.is_window_backed()||this.list('ignore').includes(app.get_id()))continue;
             if(!this.ids.has(win))this.ids.set(win,uuid());
             const r=win.get_frame_rect();
-            result.push({win,id:this.ids.get(win),app:app.get_id(),ws:win.get_workspace()?.index()??0,
+            const link=app.get_id()==='chatgpt.desktop'?conversation(win.title):undefined;
+            result.push({win,link,role:win.get_role(),sequence:win.get_stable_sequence(),id:this.ids.get(win),app:app.get_id(),ws:win.get_workspace()?.index()??0,
                 screen:screens[win.get_monitor()],rect:[r.x,r.y,r.width,r.height],
                 above:win.is_above(),sticky:win.is_on_all_workspaces(),min:win.minimized,
                 full:win.is_fullscreen(),max:win.is_maximized(),
@@ -323,7 +390,7 @@ export default class SessionRestore extends Extension {
         return result;
     }
     _snapshot(all=false){
-        const windows=this._live().filter(x=>all||!this.review.has(x.win)).map(({win,...x})=>x);
+        const windows=this._live().filter(x=>all||!this.review.has(x.win)).map(({win,sequence,...x})=>x);
         const holding=!all&&this.review.size&&this.holding?.index()>=0?this.holding.index():-1;
         const names=this.wmPrefs.get_strv('workspace-names');
         if(holding>=0){
@@ -331,7 +398,7 @@ export default class SessionRestore extends Extension {
             for(const w of windows)if(w.ws>holding)w.ws--;
         }
         const count=Math.max(1,wm().n_workspaces-(holding>=0?1:0),...windows.map(w=>w.ws+1));
-        return {count,names:names.slice(0,count),windows,active:Math.min(count-1,wm().get_active_workspace_index())};
+        return {count,names:names.slice(0,count),groups:Array.from({length:count},(_,i)=>this.deskGroups?.get(wm().get_workspace_by_index(i))??''),windows,active:Math.min(count-1,wm().get_active_workspace_index())};
     }
     _save(){
         if(this._changeId||this.pending||Main.sessionMode.isLocked||this._key()!==this._layout)return;
@@ -377,6 +444,7 @@ export default class SessionRestore extends Extension {
     _apply(state,mode,startup=false,agent=false,closable=[]){
         state={...state,windows:state.windows.filter(w=>!this.list('ignore').includes(w.app))};
         this._stopPlacing();
+        this.previousOrder=null;
         const plan=this._plan(state);
         const full=mode==='full'&&!startup;
         const extras=full?plan.extras:[];
@@ -387,6 +455,8 @@ export default class SessionRestore extends Extension {
             if(this._holdId)GLib.source_remove(this._holdId);
             this._holdId=null;
             this._desks(n+(holding?1:0));
+            this.deskGroups=new Map();
+            state.groups?.forEach((group,i)=>this.deskGroups.set(wm().get_workspace_by_index(i),group));
             if(this.dynamic&&!state.legacy)this._holdId=GLib.timeout_add_seconds(0,50,()=>{
                 for(let i=0;i<n;i++){
                     const desk=wm().get_workspace_by_index(i);
@@ -433,16 +503,40 @@ export default class SessionRestore extends Extension {
         });
         this._placeTimeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, PLACE_WINDOW_S, () => {
             this._placeTimeoutId = null;
+            const mini=this._pending.find(w=>player(w)==='mini');
             this._stopPlacing();
+            if(mini){
+                notify('Open Spotify Mini Player to restore its placement.');
+                this._lateMini=global.display.connect('window-created',(_,win)=>{
+                    const listener=this._lateMini;
+                    const id=win.connect('notify::mapped',()=>{
+                        if(!win.mapped)return;
+                        win.disconnect(id);
+                        if(listener!==this._lateMini||this._layout!==this._key()||Main.sessionMode.isLocked)return;
+                        const live=this._live().find(w=>w.win===win);
+                        if(live&&player(live)==='mini'){
+                            this._stopPlacing();
+                            this.ids.set(win,mini.id);
+                            win.change_workspace_by_index(mini.ws,false);
+                            this._place(win,mini);
+                        }
+                    });
+                });
+            }
             return GLib.SOURCE_REMOVE;
         });
 
+        this.chatQueue=[];
         const launched=new Set();
-        for(const w of this._pending){
+        for(const w of [...this._pending].sort((a,b)=>Number(player(a)==='mini')-Number(player(b)==='mini')||Number(!!b.link)-Number(!!a.link))){
             try{
                 const app=Shell.AppSystem.get_default().lookup_app(w.app);
                 if(!app){notify('Missing application: '+w.app);continue;}
-                if(w.document&&this.opt('documents')&&!plan.pairs.some(([s])=>s.document===w.document)){
+                if(w.app==='chatgpt.desktop'&&conversation(w.link)&&this.opt('documents')&&!agent){
+                    this.chatQueue.push(w);
+                    this._nextChat();
+                    launched.add(w.app);
+                }else if(w.document&&this.opt('documents')&&!plan.pairs.some(([s])=>s.document===w.document)){
                     const file=Gio.File.new_for_path(w.document);
                     if(!file.query_exists(null)){notify('Assigned document unavailable for '+w.app);continue;}
                     app.get_app_info().launch([file],global.create_app_launch_context(0,w.ws));
@@ -451,6 +545,19 @@ export default class SessionRestore extends Extension {
                 }else if(!plan.apps.includes(w.app))notify('Review unmatched windows for '+w.app);
                 launched.add(w.app);
             }catch(e){notify('Could not open '+w.app);}
+        }
+    }
+
+    _nextChat(){
+        if(this.openingChat||!this.chatQueue?.length)return;
+        const w=this.chatQueue.shift();
+        this.openingChat=w;
+        try{
+            const app=Shell.AppSystem.get_default().lookup_app('chatgpt.desktop');
+            app.get_app_info().launch_uris([conversation(w.link)],global.create_app_launch_context(0,w.ws));
+        }catch{
+            this.openingChat=null;
+            notify('ChatGPT could not open the saved conversation.');
         }
     }
 
@@ -486,6 +593,12 @@ export default class SessionRestore extends Extension {
         else if(!saved.min&&win.minimized)win.unminimize();
     }
     _stopPlacing() {
+        if(this._lateMini)global.display.disconnect(this._lateMini);
+        this._lateMini=null;
+        if(this._chatIdle)GLib.source_remove(this._chatIdle);
+        this._chatIdle=null;
+        this.chatQueue=[];
+        this.openingChat=null;
         if (this._createdId)
             global.display.disconnect(this._createdId);
         if (this._attentionId)
@@ -577,13 +690,27 @@ export default class SessionRestore extends Extension {
     _claim(win){
         if(win.get_window_type()!==Meta.WindowType.NORMAL||win.is_skip_taskbar())return null;
         const app=this._tracker.get_window_app(win)?.get_id();
-        const options=this._pending.filter(w=>w.app===app);
-        const hash=win.title&&GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,win.title,-1);
-        const hits=options.filter(w=>hash&&w.title===hash);
-        const saved=options.length===1?options[0]:hits.length===1?hits[0]:null;
+        if(!win.mapped)return null;
+        const r=win.get_frame_rect();
+        const live={app,ws:win.get_workspace()?.index()??0,screen:this._screens()[win.get_monitor()],
+            rect:[r.x,r.y,r.width,r.height],role:win.get_role(),link:conversation(win.title)};
+        const options=this._pending.filter(w=>compatible(w,live));
+        const hash=this.opt('titles')&&win.title&&GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,win.title,-1);
+        const hits=options.filter(w=>hash&&w.title===hash&&!player(w));
+        const saved=options.find(w=>live.link&&w.link===live.link) ??
+            options.find(w=>w===this.openingChat) ??
+            (hits.length===1?hits[0]:options.sort((a,b)=>distance(a,live)-distance(b,live)||a.ws-b.ws)[0]);
         if(!saved)return null;
         this._pending.splice(this._pending.indexOf(saved),1);
         this.ids.set(win,saved.id);
+        if(saved===this.openingChat){
+            this.openingChat=null;
+            this._chatIdle=GLib.idle_add(0,()=>{
+                this._chatIdle=null;
+                this._nextChat();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         win.change_workspace_by_index(saved.ws,false);
         return saved;
     }

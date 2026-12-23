@@ -1,4 +1,7 @@
-# Session Restore Profiles
+<p align="center"><img src="docs/mark.svg" width="72" alt=""></p>
+<h1 align="center">Session Restore Profiles</h1>
+<p align="center">Save every workspace. Restore a different layout for each display setup.</p>
+<p align="center"><strong>GNOME 51</strong> &nbsp; · &nbsp; v0.3.0 &nbsp; · &nbsp; <a href="https://mtolson415.github.io/gnome-session-restore-profiles/">Interactive gallery</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="https://github.com/Mtolson415/gnome-session-restore-profiles/issues">Report an issue</a></p>
 
 Save a complete GNOME desktop arrangement for each display setup. A **Workstation** can have Development and Study layouts, and **Mobile** can have its own versions with different windows, positions and workspace counts.
 
@@ -16,6 +19,18 @@ Save a complete GNOME desktop arrangement for each display setup. A **Workstatio
 | Single display | Switch preview |
 | --- | --- |
 | ![Mobile dropdown](docs/mobile.png) | ![Review the proposed switch](docs/confirm.png) |
+
+## Arrange workspaces
+
+Choose **Arrange workspaces** in the grid menu to move or swap the current workspace. Undo the last reorder from the same menu. Live moves leave locked layouts intact. Save a new layout or update an unlocked one to keep the change.
+
+![Moving a workspace on three displays](docs/order.png)
+
+In **Preferences → Layouts**, expand an unlocked layout, then **Workspace order**. Drag a row or use the arrows. You can name, insert, duplicate and transfer desks between unlocked layouts in the same setup. Give several desks a shared group name to move them together. Load the edited layout to apply the new order.
+
+**Window assignments** shows automatic labels such as W1S1 (workspace one, leftmost screen) and I2 for a second instance. These labels change when the saved layout changes. The underlying assignment IDs stay private.
+
+For ChatGPT, the extension accepts an exact private conversation URL when exposed as a window title. If unavailable, you can optionally assign a private chat URL in Preferences. Use an ordinary conversation link, never a public share link. The app decides whether to create a separate window. For Spotify, open Mini Player in Spotify if it is missing. The extension distinguishes its role and dimensions from the main window.
 
 ## Install
 

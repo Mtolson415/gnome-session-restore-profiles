@@ -1,3 +1,4 @@
+import {compatible,distance} from './layout.js';
 // Pure data operations. Hardware identities stay separate from layout names.
 export function destination(parent, previous) {
     return parent?.layouts.find(x => x.name === previous) ??
@@ -31,14 +32,30 @@ export function migrate(old, key, freshId) {
 export function match(saved, live) {
     const left=[...saved], extras=[...live], pairs=[];
     for (const test of [(a,b)=>a.id && a.id===b.id,
-        (a,b)=>a.title && a.title===b.title, ()=>true]) {
+        (a,b)=>a.link && a.link===b.link,
+        (a,b)=>a.role && a.role===b.role,
+        (a,b)=>a.title && a.title===b.title && a.app!=='com.spotify.Client.desktop', ()=>true]) {
         for (const a of [...left]) {
-            const options=extras.filter(b=>a.app===b.app && test(a,b));
-            if (options.length!==1 || left.filter(c=>c.app===a.app && test(c,options[0])).length!==1) continue;
+            const options=extras.filter(b=>compatible(a,b) && test(a,b));
+            if (options.length!==1 || left.filter(c=>compatible(c,options[0]) && test(c,options[0])).length!==1) continue;
             pairs.push([a,options[0]]);
             extras.splice(extras.indexOf(options[0]),1);
             left.splice(left.indexOf(a),1);
         }
+    }
+    // Same-app clones can have identical titles. Assign nearest frames first.
+    const candidates=[];
+    for(const a of left)for(const b of extras){
+        if(!compatible(a,b))continue;
+        const cost=distance(a,b);
+        candidates.push({a,b,cost});
+    }
+    candidates.sort((x,y)=>x.cost-y.cost || x.a.ws-y.a.ws || (x.b.sequence??0)-(y.b.sequence??0));
+    for(const {a,b} of candidates){
+        if(!left.includes(a)||!extras.includes(b))continue;
+        pairs.push([a,b]);
+        left.splice(left.indexOf(a),1);
+        extras.splice(extras.indexOf(b),1);
     }
     return {pairs,left,extras};
 }

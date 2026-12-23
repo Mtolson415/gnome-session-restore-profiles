@@ -40,7 +40,16 @@ export default class Probe extends Extension {
  calc.change_workspace_by_index(3,false); calc.make_above();
  win.move_to_monitor(2);
  await wait(600);
+ ext._order([3,0,1,2]);
+ await wait(350);
+ console.log('ORDER',calc.get_workspace().index(),win.get_workspace().index());
+ ext._undoOrder();
+ await wait(350);
+ console.log('ORDER BACK',calc.get_workspace().index(),win.get_workspace().index());
  save('Development');
+ e.menu.open();
+ const organize=e.menu._getMenuItems().find(i=>i.label?.text==='Arrange workspaces');
+ organize.menu.open();await shot('order');e.menu.close();
  await change(1);
  ext._desks(6);
  calc.change_workspace_by_index(0,false);calc.unmake_above();

@@ -1,3 +1,6 @@
+import Gdk from 'gi://Gdk?version=4.0';
+import GObject from 'gi://GObject';
+import {labels,moveOrder,reorder,insertDesk,conversation,player} from './layout.js';
 import Adw from 'gi://Adw';
 import Gtk from 'gi://Gtk?version=4.0';
 import Gio from 'gi://Gio';
@@ -99,11 +102,77 @@ export function fill(window,settings){
                     target.layouts.push({...l,name,id:uuid(),history:[],state:JSON.parse(JSON.stringify(l.state))});
                 }));
                 l.history.forEach((h,i)=>action(box,'Restore revision '+(i+1),()=>edit(()=>update(l,h)),h.windows.length+' windows · unlock first'));
-                for(const w of l.state.windows){
-                    entry(box,w.app+' · desk '+(w.ws+1)+' · document path',w.document??'',v=>edit(()=>{
-                        if(v&&(!GLib.path_is_absolute(v)||!GLib.file_test(v,GLib.FileTest.IS_REGULAR)))throw Error('Choose an existing local file.');
+                const editor=new Adw.ExpanderRow({title:'Workspace order',subtitle:'Drag a row or use the arrows. Unlock first.'});
+                row.add_row(editor);
+                const state=l.state;
+                const change=fn=>edit(()=>update(l,fn()));
+                const move=(from,to,mode)=>change(()=>reorder(state,moveOrder(state,from,to,mode)));
+                const desks={add:r=>editor.add_row(r)};
+                for(let i=0;i<state.count;i++){
+                    const name=state.names[i]||'Workspace '+(i+1);
+                    const desk=new Adw.ExpanderRow({title:'W'+(i+1)+' · '+name,use_markup:false,
+                        subtitle:state.groups?.[i]||'Individual workspace'});
+                    editor.add_row(desk);
+                    const controls={add:r=>desk.add_row(r)};
+                    const drag=new Gtk.DragSource({actions:Gdk.DragAction.MOVE});
+                    drag.connect('prepare',()=>Gdk.ContentProvider.new_for_value(l.id+':'+i));
+                    desk.add_controller(drag);
+                    const drop=Gtk.DropTarget.new(GObject.TYPE_STRING,Gdk.DragAction.MOVE);
+                    drop.connect('drop',(_,value)=>{
+                        const [id,index]=value.split(':');
+                        if(id!==l.id||!/^\d+$/.test(index)||Number(index)===i)return false;
+                        move(Number(index),i);
+                        return true;
+                    });
+                    desk.add_controller(drop);
+                    for(const [delta,icon] of [[-1,'go-up-symbolic'],[1,'go-down-symbolic']]){
+                        if(i+delta<0||i+delta>=state.count)continue;
+                        const b=new Gtk.Button({icon_name:icon,valign:Gtk.Align.CENTER,tooltip_text:delta<0?'Move up':'Move down'});
+                        b.connect('clicked',()=>move(i,i+delta));
+                        desk.add_suffix(b);
+                    }
+                    for(const [field,title] of [['names','Workspace name'],['groups','Group name']]){
+                        entry(controls,title,state[field]?.[i]??'',v=>change(()=>{
+                            const next=Array.from({length:state.count},(_,j)=>state[field]?.[j]??'');
+                            next[i]=v.slice(0,64);
+                            return {...state,[field]:next};
+                        }));
+                    }
+                    for(const mode of ['move','swap','group']){
+                        if(mode==='group'&&!state.groups?.[i])continue;
+                        entry(controls,{move:'Move to number',swap:'Swap with number',group:'Move group to number'}[mode],'',v=>{
+                            if(!/^[1-9][0-9]*$/.test(v))throw Error('Enter a workspace number');
+                            move(i,Number(v)-1,mode);
+                        });
+                    }
+                    const source={name,group:state.groups?.[i],windows:state.windows.filter(w=>w.ws===i&&!w.sticky)};
+                    action(controls,'Insert empty workspace above',()=>change(()=>insertDesk(state,i,null,uuid)));
+                    action(controls,'Duplicate workspace',()=>change(()=>insertDesk(state,i+1,source,uuid)));
+                    if(state.count>1)for(const target of p.layouts.filter(x=>x.id!==l.id&&!x.locked)){
+                        action(controls,'Move to '+target.name,()=>edit(()=>{
+                            if(l.locked)throw Error('Unlock the source layout first.');
+                            const next=insertDesk(target.state,target.state.count,source,uuid);
+                            const shifted={...state,count:state.count-1,
+                                active:Math.max(0,state.active-(state.active>=i?1:0)),
+                                names:state.names.filter((_,j)=>j!==i),
+                                groups:state.groups?.filter((_,j)=>j!==i),
+                                windows:state.windows.filter(w=>w.ws!==i||w.sticky)
+                                    .map(w=>({...w,ws:Math.max(0,w.ws-(w.ws>=i?1:0))}))};
+                            update(target,next);update(l,shifted);
+                        }));
+                    }
+                }
+                action(desks,'Add empty workspace',()=>change(()=>insertDesk(state,state.count,null,uuid)));
+                const codes=labels(state,JSON.parse(p.key));
+                for(const [index,w] of state.windows.entries()){
+                    const chat=w.app==='chatgpt.desktop';
+                    const title=(player(w)?'Spotify '+player(w):w.app.replace(/\.desktop$/,''))+' · '+codes[index];
+                    entry(box,title+(chat?' · private chat URL':' · document path'),(chat?w.link:w.document)??'',v=>edit(()=>{
+                        if(chat&&v&&!conversation(v))throw Error('Use a private https://chatgpt.com/c/ conversation link.');
+                        if(!chat&&v&&(!GLib.path_is_absolute(v)||!GLib.file_test(v,GLib.FileTest.IS_REGULAR)))throw Error('Choose an existing local file.');
                         const next=JSON.parse(JSON.stringify(l.state));
-                        next.windows.find(a=>a.id===w.id).document=v;
+                        if(chat)next.windows[index].link=conversation(v);
+                        else next.windows[index].document=v;
                         update(l,next);
                     }));
                 }
@@ -114,7 +183,7 @@ export function fill(window,settings){
                             const file=d.save_finish(res).get_path();
                             const data=JSON.parse(JSON.stringify(l.state));
                             for(const w of data.windows){
-                                delete w.document;delete w.title;delete w.id;
+                                delete w.link;delete w.role;delete w.document;delete w.title;delete w.id;
                                 if(w.screen)w.screen.id='external';
                             }
                             write(file,data);toast('Exported');

@@ -5,8 +5,8 @@
   "shell-version": [
     "51"
   ],
-  "version": 2,
-  "version-name": "0.2.0",
+  "version": 3,
+  "version-name": "0.3.0",
   "url": "https://github.com/Mtolson415/gnome-session-restore-profiles",
   "session-modes": [
     "user",

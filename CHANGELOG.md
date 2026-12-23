@@ -1,5 +1,11 @@
 # Changes
 
+## 0.3.0
+
+- Move and swap live workspaces, undo changes, and edit saved workspace groups.
+- Match repeated windows by role and geometry with automatic workspace and screen labels.
+- Support private ChatGPT link hints and late Spotify Mini Player placement.
+
 ## 0.2.0
 
 - Independent layouts and three revisions per layout under each display setup.

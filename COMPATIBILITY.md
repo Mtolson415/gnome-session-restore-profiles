@@ -5,3 +5,5 @@
 - Monitor matching uses exact connector, product, serial, logical geometry, primary and scale. A different port or mode may require saving another setup. The extension does not reconfigure monitors. Application size constraints and Wayland placement can affect final geometry.
 - Shortcut checks cover known GNOME bindings plus registration failures. Apps may have private shortcuts. Clear individual fields to unassign.
 - An automatic switch may be interrupted by a lock or display event. Review results after waking. Undo is limited to the same hardware configuration and surviving windows.
+
+Version 0.3 uses nearest geometry for otherwise indistinguishable clones. This is a placement heuristic, not proof of content. Spotify Mini Player detection uses role or compact dimensions. Its opening is controlled by Spotify. An exact ChatGPT conversation URL can be used when available. Launch requests are serialized while waiting for new windows. If ChatGPT reuses a window, the remaining requests may not run. Existing chats are not navigated away. Native workspace reordering follows GNOME's multi-monitor policy. Use workspaces on all displays to move the full set.

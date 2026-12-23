@@ -1,0 +1,28 @@
+*{box-sizing:border-box}
+:root{--a:#85ccff;--b:#b499ff;--ink:#f5f6fc;--muted:#b3bbcb;--line:#ffffff21;--bg:#0b0e16;color-scheme:dark}
+body{max-width:1400px;margin:auto;padding:0 5%;font:16px/1.55 system-ui,sans-serif;color:var(--ink);background:radial-gradient(ellipse at 80% 20%,color-mix(in srgb,var(--b) 13%,transparent),transparent 55%),var(--bg)}
+header,footer,strong,nav,.tabs{display:flex;align-items:center;gap:14px}
+header,footer{justify-content:space-between;padding:24px 0;font-size:14px}
+header{border-bottom:1px solid var(--line)}
+a{color:inherit;text-decoration:none;font-weight:600}
+a:hover{text-decoration:underline}
+section{display:grid;grid-template-columns: 4fr 5fr;gap:5%;align-items:center;padding:7vw 0}
+small,b{color:var(--a);font:600 12px monospace;letter-spacing:2px}
+h1{font-size:clamp(42px,5vw,80px);line-height:1.02;letter-spacing:-.06em;margin:22px 0}
+em{font-style:normal;color:var(--a);background:linear-gradient(110deg,var(--a),var(--b));background-clip:text;-webkit-text-fill-color:transparent}
+p,aside,figcaption,footer{color:var(--muted)}
+section p{font-size:18px;max-width:43ch}
+nav{margin:30px 0 16px;flex-wrap:wrap;font-size:15px;gap:22px}
+.primary{background:var(--a);color:var(--bg);padding:13px 20px;border-radius:12px}
+aside,figcaption{font-size:13px}
+figure{margin:0;padding:12px;border-radius:22px;border:1px solid var(--line);background:#8881;box-shadow:0 28px 75px #0002;min-width:0}
+.tabs{flex-wrap:wrap;gap:3px;padding-bottom:10px}
+button{border:0;background:transparent;color:var(--muted);font:600 13px system-ui;padding:9px 12px;border-radius:10px;cursor:pointer}
+button[aria-pressed=true],button:hover{background:var(--line);color:var(--ink)}
+#shot{width:100%;aspect-ratio:1.5;object-fit:contain;display:block;border-radius:12px;background:#10131b;cursor:zoom-in}
+figcaption{padding:10px 8px 0}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;padding:32px 0;border-block:1px solid var(--line)}
+h2{margin:8px 0;letter-spacing:-.03em}
+article p{margin:0}
+@media(prefers-color-scheme:light){:root{--bg:#f8f9fc;--ink:#171a28;--muted:#495068;--line:#15154621;--a:#1755b7;--b:#7245b5;color-scheme:light}}
+@media(max-width:850px){section,.cards{grid-template-columns:1fr;gap:32px}section{padding:48px 0}h1{font-size:clamp(39px,9vw,64px)}footer{flex-wrap:wrap}}
