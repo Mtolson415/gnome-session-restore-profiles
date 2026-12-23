@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/mark.svg" width="72" alt=""></p>
-<h1 align="center">Session Restore Profiles</h1>
+<h1 align="center">G-Spaces</h1>
 <p align="center">Save every workspace. Restore a different layout for each display setup.</p>
 <p align="center"><strong>GNOME 51</strong> &nbsp; · &nbsp; v0.3.0 &nbsp; · &nbsp; <a href="https://mtolson415.github.io/gnome-session-restore-profiles/">Interactive gallery</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="https://github.com/Mtolson415/gnome-session-restore-profiles/issues">Report an issue</a></p>
 
