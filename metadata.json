@@ -1,6 +1,6 @@
 {
   "uuid": "session-restore@local",
-  "name": "Session Restore Profiles",
+  "name": "G-Spaces",
   "description": "Save named window layouts and restore apps, workspaces and window positions for each display configuration.",
   "shell-version": [
     "51"
