@@ -57,3 +57,7 @@ Log out and back in, then run `gnome-extensions enable session-restore@local`. U
 GNOME Shell 51.2 on Wayland, using isolated virtual monitors, Calculator and Text Editor. The screenshots show test data. Hardware docks, app-specific session recovery and all GNOME variants are not certified. See [compatibility](COMPATIBILITY.md).
 
 Based on [Ruisi Lu's Session Restore](https://github.com/Ruisi-Lu/session-restore), MIT licensed. [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md) · [Changes](CHANGELOG.md)
+
+---
+
+[Michael Tolson](https://github.com/Mtolson415) · [Portfolio](https://miketolson.com/)
